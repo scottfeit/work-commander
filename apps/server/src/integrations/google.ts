@@ -363,6 +363,20 @@ export const driveAdapter = (g: GoogleWorkspace): DocsApi => ({ search: (q, m) =
 // Forums is not skipped: Gmail files mail sent to a group address (an IT or Jira admin alias, say) there, and the default query allows it.
 const SKIP_LABELS = new Set(['SPAM', 'TRASH', 'CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL']);
 
+/** Google's per-minute quota answered "too many": wait, as it asks, and try again (up to about three minutes) before giving up. */
+export async function backoff<T>(call: () => Promise<T>, say: (msg: string) => void = () => undefined, waits = [20_000, 40_000, 60_000, 60_000], sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await call();
+    } catch (e: any) {
+      const limited = e?.code === 429 || e?.status === 429 || /quota exceeded|rate ?limit|too many requests/i.test(String(e?.message ?? ''));
+      if (!limited || attempt >= waits.length) throw e;
+      say(`Gmail: Google asked us to slow down; waiting ${Math.round(waits[attempt] / 1000)}s and carrying on`);
+      await sleep(waits[attempt]);
+    }
+  }
+}
+
 /**
  * Gmail ingestion. Polling walks users.history from the last seen historyId. Realtime uses
  * users.watch -> Pub/Sub (pull subscription, so it also works on a laptop) and then the same
@@ -432,25 +446,48 @@ export class GmailIngestor implements Ingestor {
       } else {
         let pageToken: string | undefined;
         let latest = cursor;
-        const threads = new Map<string, string>();
+        // What changed since the saved point, in the order it happened: each history record with the threads it touches.
+        const records: { id: string; threads: [string, string][] }[] = [];
         do {
           // labelAdded catches mail that arrives elsewhere (e.g. Spam) and is later moved to the inbox.
-          const h = await this.g.gmail.users.history.list({ userId: 'me', startHistoryId: cursor, historyTypes: ['messageAdded', 'labelAdded'], pageToken });
-          const consider = (m: { id?: string | null; threadId?: string | null; labelIds?: string[] | null }) => {
+          const h = await backoff(() => this.g.gmail.users.history.list({ userId: 'me', startHistoryId: cursor, historyTypes: ['messageAdded', 'labelAdded'], pageToken }), (m) => this.status(true, m));
+          const consider = (m: { id?: string | null; threadId?: string | null; labelIds?: string[] | null }, into: [string, string][]) => {
             const labels = m.labelIds ?? [];
             if (labels.some((l) => SKIP_LABELS.has(l))) return;
             if (!labels.includes('INBOX') && !labels.includes('SENT')) return;
-            threads.set(m.threadId!, m.id!);
+            into.push([m.threadId!, m.id!]);
           };
           for (const rec of h.data.history ?? []) {
-            for (const added of rec.messagesAdded ?? []) consider(added.message!);
-            for (const l of rec.labelsAdded ?? []) if (l.labelIds?.includes('INBOX')) consider(l.message!);
+            const threads: [string, string][] = [];
+            for (const added of rec.messagesAdded ?? []) consider(added.message!, threads);
+            for (const l of rec.labelsAdded ?? []) if (l.labelIds?.includes('INBOX')) consider(l.message!, threads);
+            if (threads.length) records.push({ id: String(rec.id), threads });
           }
           latest = h.data.historyId ?? latest;
           pageToken = h.data.nextPageToken ?? undefined;
         } while (pageToken);
-        for (const [threadId, msgId] of threads) await this.deliverThread(await this.g.getThread(threadId, msgId));
-        if (threads.size > 25) console.log(`[gmail] read ${threads.size} threads from the mailbox history (catching up)`);
+        // Read each thread once (what it is now), oldest change first, and save the place after each record, so that a stop partway (Google's
+        // rate limit, a restart) carries on from there instead of starting the whole stretch again.
+        const todo = new Set(records.flatMap((r) => r.threads.map(([t]) => t)));
+        const total = todo.size;
+        const done = new Set<string>();
+        for (const rec of records) {
+          for (const [threadId, msgId] of rec.threads) {
+            if (done.has(threadId)) continue;
+            done.add(threadId);
+            try {
+              await this.deliverThread(await backoff(() => this.g.getThread(threadId, msgId), (m) => this.status(true, m)));
+            } catch (e: any) {
+              if (e?.code !== 404) throw e; // a thread that has since been deleted is just skipped
+            }
+            if (total > 25) {
+              if (done.size % 10 === 0) this.status(true, `Gmail catching up: ${done.size} of ${total} threads`);
+              await new Promise((r) => setTimeout(r, 250)); // a big backlog is read at a pace Google allows
+            }
+          }
+          await this.repo.setSync('gmail.historyId', rec.id);
+        }
+        if (total > 25) console.log(`[gmail] caught up on ${total} threads from the mailbox history`);
         await this.repo.setSync('gmail.historyId', latest);
       }
       this.status(true, 'Gmail synced');
