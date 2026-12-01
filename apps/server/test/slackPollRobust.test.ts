@@ -85,6 +85,30 @@ describe('the Slack API poll', () => {
     });
   });
 
+  describe('threads waiting for triage', () => {
+    const hold = (externalId: string, over: any = {}) =>
+      repo.upsertItem({ source: 'slack', kind: 'slack_thread', externalId, title: `#x: ${externalId}`, data: { messages: [{ id: externalId.split(':')[1], author: { name: 'Vinod' }, text: 'hi', at: new Date().toISOString() }], slack: { channel: externalId.split(':')[0], channelName: '#x', threadTs: externalId.split(':')[1] }, ...over } });
+    it('their replies are looked for, every few minutes and not every poll', async () => {
+      await hold('C1:100.000001');
+      const ing = make({ replies: (a: any) => ({ messages: [{ ts: a.ts, user: 'U1' }, { ts: '500.000001', user: 'U2' }] }) });
+      await ing.pollOnce();
+      expect(calls.filter((c) => c.fn === 'replies').map((c) => [c.args.channel, c.args.ts, c.args.oldest])).toEqual([['C1', '100.000001', '100.000001']]);
+      expect(sunk).toContain('C1:100.000001'); // the reply that came before triage is taken in
+      calls.length = 0;
+      await ing.pollOnce();
+      expect(calls.filter((c) => c.fn === 'replies')).toHaveLength(0); // looked at again in five minutes, not now
+    });
+    it('only threads that wait: not the ones in a work stream, a DM, one you declined, or an old one', async () => {
+      const st = (await repo.createStream({ title: 's', summary: '' })).id;
+      await hold('C2:200.000001', {});
+      await repo.upsertItem({ source: 'slack', kind: 'slack_thread', externalId: 'C3:300.000001', title: 'in a stream', data: { messages: [] }, streamId: st });
+      await hold('D4:dm');
+      await hold('C5:500.000001', { proposalsMuted: true });
+      const waiting = (await repo.waitingSlackThreads()).map((i) => i.externalId);
+      expect(waiting).toEqual(['C2:200.000001']);
+    });
+  });
+
   describe('finding DMs', () => {
     it('reads the DMs and group DMs that search says have news, however many conversations exist', async () => {
       await make({ dmHits: ['D04DPN6NQHW', 'C0GROUP0001'], listed: Array.from({ length: 150 }, (_, i) => `D${i}`) }).pollOnce();

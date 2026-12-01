@@ -992,6 +992,30 @@ export class Repo {
     const item = await this.getItem(itemId);
     if (item) bus.publish({ type: 'item.updated', item });
     if (item?.source === 'slack') await this.mergeSiblingChannelItems(streamId);
+    if (item) this.onAttached?.(item);
+  }
+
+  /** Called after an item is attached to a work stream (set by the app: a Slack thread is re-read then, to pick up replies it missed). */
+  onAttached?: (item: StreamItem) => void;
+
+  /**
+   * Slack threads held but in no work stream (waiting for triage, or skipped) and recently active: their replies are checked for now and
+   * then, since they are not followed like the threads of an open stream.
+   */
+  async waitingSlackThreads(days = 3, max = 40): Promise<StreamItem[]> {
+    const rows = await this.db
+      .selectFrom('items')
+      .selectAll()
+      .where('source', '=', 'slack')
+      .where('stream_id', 'is', null)
+      .where('updated_at', '>', new Date(Date.now() - days * 86_400_000).toISOString())
+      .orderBy('updated_at', 'desc')
+      .limit(max * 3)
+      .execute();
+    return rows
+      .map((r) => this.toItem(r))
+      .filter((i) => /^[A-Z0-9]+:\d+\.\d+$/.test(i.externalId) && !i.data.proposalsMuted && !(i.data.dismissedAt && i.updatedAt <= i.data.dismissedAt))
+      .slice(0, max);
   }
 
   /** The single open work stream that already mentions `needle` (a ticket key) in its title, summary or items; null if none or several. */

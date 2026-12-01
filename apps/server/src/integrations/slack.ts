@@ -427,6 +427,8 @@ export function slackMessageInvolvesPU(ev: { channel_type?: string; text?: strin
 
 /** Slack's answer for a thread that does not exist (deleted, or the timestamp is not a thread's parent). */
 const POLL_OVERLAP_S = 10 * 60;
+/** How often the threads waiting for triage (in no work stream) are looked at for replies. */
+const WAITING_EVERY_MS = 5 * 60_000;
 const threadGone = (e: any) => e?.data?.error === 'thread_not_found' || /thread_not_found/.test(String(e?.message ?? ''));
 
 export class SlackIngestor implements Ingestor {
@@ -434,6 +436,7 @@ export class SlackIngestor implements Ingestor {
   private timer?: NodeJS.Timeout;
   private busy = false;
   private lastNotFound = '';
+  private lastWaitingCheck = 0;
   private watchedIds?: { key: string; at: number; ids: Map<string, string | null> };
   constructor(
     private slack: SlackWorkspace,
@@ -665,6 +668,21 @@ export class SlackIngestor implements Ingestor {
         } catch (e: any) {
           if (!threadGone(e)) throw e; // a rate limit or a network error: stop here and look again next time, bookmark unmoved
           unreadable.push(k);
+        }
+      }
+      // Threads waiting for triage, or skipped, are not in a work stream, so they are not followed like the ones above: look at their replies
+      // now and then (every few minutes, for a few days), so that a reply that comes before they are looked at is not lost.
+      if (Date.now() - this.lastWaitingCheck >= WAITING_EVERY_MS) {
+        this.lastWaitingCheck = Date.now();
+        for (const it of await this.repo.waitingSlackThreads()) {
+          const [channel, threadTs] = it.externalId.split(':');
+          const held = Math.max(0, ...(it.data.messages ?? []).filter((m) => !m.id.startsWith('sent-')).map((m) => Number(m.id)).filter((n) => !Number.isNaN(n)));
+          try {
+            const fresh = (await this.replies(channel, threadTs, String(held))).filter((m) => Number(m.ts) > held);
+            if (fresh.length) await emit(channel, threadTs, fresh[fresh.length - 1].ts);
+          } catch (e: any) {
+            if (!threadGone(e)) throw e;
+          }
         }
       }
       await this.repo.setSync('slack.lastTs', String(startedAt));

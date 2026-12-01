@@ -93,6 +93,14 @@ export async function createApp(cfg: AppConfig, o: AppOverrides = {}): Promise<A
     },
     log: (m) => console.error('[usage]', m),
   });
+  // A Slack thread that has just joined a work stream is read again once: replies that came while it waited (for triage, or in Skipped) are not followed.
+  const rereading = new Map<string, number>();
+  repo.onAttached = (item) => {
+    if (item.source !== 'slack' || !/^[A-Z0-9]+:\d+\.\d+$/.test(item.externalId)) return;
+    if (Date.now() - (rereading.get(item.id) ?? 0) < 60_000) return;
+    rereading.set(item.id, Date.now());
+    void import('./core/refreshItem.js').then(({ refreshItem }) => refreshItem({ repo, hub }, item)).catch((e) => console.warn(`[slack] could not re-read a thread that joined a work stream: ${e.message}`));
+  };
   const grants = new GrantService(repo, secrets, get, o.onePassword, o.grantFetch);
   let toolDeps: ToolDeps;
   const executor = new Executor(repo, hub, grants, get, secrets, () => (name, args, ctx) => runInternalTool(name, args, ctx, toolDeps), attachments, (p) => settings.update(p));
