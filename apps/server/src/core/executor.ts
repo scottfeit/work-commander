@@ -142,17 +142,23 @@ export class Executor {
    * Show what was just sent or done in the stream. It has already happened by now, so a failure here is logged and never reported as
    * the action failing: the draft would go back to waiting, and sending it again would do it twice.
    */
-  private async attachInbound(streamId: string | null, make: () => Promise<Parameters<Repo['upsertItem']>[0]> | Parameters<Repo['upsertItem']>[0]) {
+  private async afterSend<T>(streamId: string | null, show: () => Promise<T>): Promise<T | null> {
     try {
-      const { item } = await this.repo.upsertItem({ ...(await make()), streamId });
-      if (streamId && item.streamId !== streamId) await this.repo.attachItem(item.id, streamId);
-      return item;
+      return await show();
     } catch (e: any) {
       console.warn(`[executor] done, but could not show it in the work stream yet: ${e.message}`);
       // Say so where you will see it: it was sent, but it is not in the stream's tabs yet.
       if (streamId) await this.repo.addChat({ streamId, role: 'system', content: `It was sent, but I could not add it to this work stream yet (${e.message}). Ask me to add it, or it will appear when it next syncs.` }).catch(() => undefined);
       return null;
     }
+  }
+
+  private async attachInbound(streamId: string | null, make: () => Promise<Parameters<Repo['upsertItem']>[0]> | Parameters<Repo['upsertItem']>[0]) {
+    return this.afterSend(streamId, async () => {
+      const { item } = await this.repo.upsertItem({ ...(await make()), streamId });
+      if (streamId && item.streamId !== streamId) await this.repo.attachItem(item.id, streamId);
+      return item;
+    });
   }
 
   /**
@@ -227,13 +233,19 @@ export class Executor {
         const chat = await this.hub.api('chat');
         const r = await chat.postMessage({ channel: x.channel, userEmail: x.recipient_email, text: await slackMentions(chat, String(x.text ?? ''), x.mentions), threadTs: x.thread_ts, files });
         // Track the thread so replies flow back into this stream.
-        await this.attachInbound(p.streamId, async () => {
+        await this.afterSend(p.streamId, async () => {
           const sent = await chat.getThread(r.channel, x.thread_ts ?? r.ts);
-          // A DM or group DM is one flowing conversation: a message posted into it (not in a thread) joins that conversation's item,
-          // not a new "thread" of its own.
+          // A DM or group DM is one flowing conversation: a message posted into it (not in a thread) is not a new "thread" of its own, and it
+          // goes into THIS stream's part of the conversation. (The conversation may be held by another work stream, which keeps its own part.)
           const flat = !x.thread_ts && (Repo.slackIsFlat(r.channel, await this.repo.slackFamily(r.channel)) || Repo.isGroupDmName(sent.data.slack?.channelName));
           const dmChat = chat as { getDmConversation?: (c: string, trigger?: string, after?: number) => Promise<Parameters<Repo['upsertItem']>[0]> };
-          return flat && dmChat.getDmConversation ? await dmChat.getDmConversation(r.channel, r.ts, Number(r.ts) - 1) : sent;
+          if (flat && dmChat.getDmConversation && p.streamId) {
+            const dm = await dmChat.getDmConversation(r.channel, r.ts, Number(r.ts) - 1);
+            await this.repo.placeSlackMessages({ channel: r.channel, toStreamId: p.streamId, messages: dm.data.messages ?? [], title: dm.title, channelName: dm.data.slack?.channelName, flat: true });
+          } else {
+            const { item } = await this.repo.upsertItem({ ...sent, streamId: p.streamId });
+            if (p.streamId && item.streamId !== p.streamId) await this.repo.attachItem(item.id, p.streamId);
+          }
         });
         return { ...r, ...attached };
       }

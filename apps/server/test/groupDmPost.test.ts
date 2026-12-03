@@ -48,3 +48,27 @@ describe('a group DM is one conversation', () => {
     expect(items[0].data.messages!.map((m) => m.id)).toEqual(['100.000001', '101.000001', sentTs]);
   });
 });
+
+describe('two work streams writing to the same DM', () => {
+  it('each keeps its own part of the conversation; a send from one never takes the item from the other', async () => {
+    const repo = new Repo((await openDatabase('sqlite::memory:')).db);
+    const seismic = (await repo.createStream({ title: 'Seismic', summary: '' })).id;
+    const tableau = (await repo.createStream({ title: 'Tableau', summary: '' })).id;
+    const at = (n: number) => new Date(Date.UTC(2026, 11, 3, 12, n)).toISOString();
+    // The DM with Praveen is already held by the Seismic stream
+    await repo.upsertItem({ source: 'slack', kind: 'slack_thread', externalId: 'D9:dm', title: 'DM with Praveen', data: { messages: [msg('100.1', 'Scott', at(1), true)], slack: { channel: 'D9', channelName: 'DM with Praveen', threadTs: '100.1' } }, streamId: seismic });
+    const post = async (stream: string, ts: string, text: string) => {
+      const dm = { source: 'slack', kind: 'slack_thread', externalId: 'D9:dm', title: 'DM with Praveen', eventId: `D9:${ts}`, data: { messages: [{ ...msg(ts, 'Scott', at(Number(ts.split('.')[0]) - 90), true), text }], slack: { channel: 'D9', channelName: 'DM with Praveen', threadTs: ts } } };
+      const chat = { postMessage: async () => ({ channel: 'D9', ts }), getThread: async () => ({ ...dm, externalId: `D9:${ts}` }), getDmConversation: async () => dm };
+      const ex = new Executor(repo, { api: async () => chat } as any, {} as any, async () => defaultSettings(), {} as any, () => async () => '');
+      const p = await repo.createProposal({ streamId: stream, runId: 'quick-x', kind: 'slack_post', system: 'slack', title: 'q', rationale: '', payload: { channel: 'D9', text, quick: true }, editable: [], quick: true } as any);
+      await ex.approve(p.id, { channel: 'D9', text, quick: true });
+    };
+    await post(tableau, '191.1', 'Is the Tableau Slack app approved?'); // from the other stream
+    await post(seismic, '192.1', 'Muni asked me to send you IT-75539'); // and back from the first
+    const texts = async (stream: string) => (await repo.listItems(stream)).flatMap((i) => (i.data.messages ?? []).map((m) => m.text));
+    expect(await texts(tableau)).toEqual(['Is the Tableau Slack app approved?']);
+    expect(await texts(seismic)).toEqual(['from Scott', 'Muni asked me to send you IT-75539']);
+    expect((await repo.listItems(tableau)).length).toBe(1);
+  });
+});
