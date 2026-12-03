@@ -1490,30 +1490,39 @@ export class Repo {
   /** Recent items triage passed over (in no stream), with the reason from their latest triage decision. */
   async listSkipped(days = 14, includeDismissed = false) {
     const since = new Date(Date.now() - days * 86_400_000).toISOString();
-    const rows = await this.db.selectFrom('items').selectAll().where('stream_id', 'is', null).where('updated_at', '>=', since).orderBy('updated_at', 'desc').limit(50).execute();
+    // Up to 50 waiting items, and (when asked) up to 50 declined ones: counted separately, so a pile of newer declined items never hides an
+    // older one that is still waiting. Scanned newest first, a page at a time.
+    const LIMIT = 50;
     const out = [];
-    for (const r of rows) {
-      const ev = await this.db.selectFrom('inbound_events').select(['decision', 'processed_at']).where('item_id', '=', r.id).where('processed_at', 'is not', null).orderBy('processed_at', 'desc').limit(1).executeTakeFirst();
-      const d = pj<{ reason?: string; skipped?: string }>(ev?.decision, {});
-      const it = this.toItem(r);
-      // Dismissed until new activity, or for good when muted ("Dismiss and mute").
-      const dismissed = !!it.data.proposalsMuted || (!!it.data.dismissedAt && it.updatedAt <= it.data.dismissedAt);
-      if (dismissed && !includeDismissed) continue;
-      const last = (it.data.messages ?? it.data.ticket?.comments ?? []).slice(-1)[0];
-      const prop = it.data.proposedStream;
-      out.push({
-        id: it.id,
-        source: it.source,
-        title: it.title,
-        updatedAt: it.updatedAt,
-        from: last?.author.name ?? last?.author.email ?? '',
-        reason: prop ? prop.reason : it.data.notRelevantTo?.length ? 'You marked it not relevant to a work stream' : (d.reason ?? d.skipped ?? ''),
-        dismissed,
-        muted: !!it.data.proposalsMuted,
-        ...(prop ? { proposed: { title: prop.title, summary: prop.summary } } : {}),
-      });
+    let waiting = 0;
+    let declined = 0;
+    for (let offset = 0; offset < 1500 && (waiting < LIMIT || (includeDismissed && declined < LIMIT)); offset += 150) {
+      const rows = await this.db.selectFrom('items').selectAll().where('stream_id', 'is', null).where('updated_at', '>=', since).orderBy('updated_at', 'desc').limit(150).offset(offset).execute();
+      if (!rows.length) break;
+      for (const r of rows) {
+        const it = this.toItem(r);
+        // Dismissed until new activity, or for good when muted ("Dismiss and mute").
+        const dismissed = !!it.data.proposalsMuted || (!!it.data.dismissedAt && it.updatedAt <= it.data.dismissedAt);
+        if (dismissed ? !includeDismissed || declined >= LIMIT : waiting >= LIMIT) continue;
+        const ev = await this.db.selectFrom('inbound_events').select(['decision', 'processed_at']).where('item_id', '=', r.id).where('processed_at', 'is not', null).orderBy('processed_at', 'desc').limit(1).executeTakeFirst();
+        const d = pj<{ reason?: string; skipped?: string }>(ev?.decision, {});
+        const last = (it.data.messages ?? it.data.ticket?.comments ?? []).slice(-1)[0];
+        const prop = it.data.proposedStream;
+        dismissed ? declined++ : waiting++;
+        out.push({
+          id: it.id,
+          source: it.source,
+          title: it.title,
+          updatedAt: it.updatedAt,
+          from: last?.author.name ?? last?.author.email ?? '',
+          reason: prop ? prop.reason : it.data.notRelevantTo?.length ? 'You marked it not relevant to a work stream' : d.reason ?? (d.skipped === 'authored by PU' ? 'Not triaged: it looks like you sent it (it was sent from your own mailbox)' : d.skipped) ?? '',
+          dismissed,
+          muted: !!it.data.proposalsMuted,
+          ...(prop ? { proposed: { title: prop.title, summary: prop.summary } } : {}),
+        });
+      }
     }
-    return out;
+    return out.sort((x, y) => y.updatedAt.localeCompare(x.updatedAt));
   }
 
   async recordInbound(source: string, externalId: string, itemId: string | null) {
