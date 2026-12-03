@@ -67,22 +67,6 @@ function hasCalendarReply(part?: gmail_v1.Schema$MessagePart): boolean {
  * Google Drive, Docs or Calendar on their behalf (share requests, "shared with you", access requests). These never start or
  * update a work stream.
  */
-/**
- * Did the PU write this? From their own address, or carrying Gmail's Sent label. One exception: a message in both the Sent folder and the
- * inbox, from another address, sent only to the PU, is a notice that came to them (a robot or script sending as a shared address such as
- * helpdesk@ through their mailbox), not something they wrote to someone.
- */
-export function sentByPU(m: gmail_v1.Schema$Message, fromEmail: string | undefined, puEmail: string): boolean {
-  const me = puEmail.toLowerCase();
-  if (fromEmail === me) return true;
-  const labels = m.labelIds ?? [];
-  if (!labels.includes('SENT')) return false;
-  const to = parseAddressList(header(m, 'To'));
-  const cc = parseAddressList(header(m, 'Cc'));
-  const toSelfOnly = to.length > 0 && cc.length === 0 && to.every((a) => a === me);
-  return !(labels.includes('INBOX') && toSelfOnly);
-}
-
 /** An automatic reply: marked as one in its headers (Auto-Submitted, X-Autoreply, Precedence), or titled like one ("Automatic reply Re: …", "Out of office: …"). */
 export function isAutoReply(m: gmail_v1.Schema$Message): boolean {
   const auto = header(m, 'Auto-Submitted').trim().toLowerCase();
@@ -212,8 +196,8 @@ export class GoogleWorkspace implements EmailApi, CalendarApi {
         html: b.html,
         ...((a) => (a.length ? { attachments: a } : {}))(attachmentsOf(m.payload)),
         at: new Date(Number(m.internalDate ?? Date.now())).toISOString(),
-        isFromPU: sentByPU(m, from.email, puEmail),
-        ...(automatedFromYou(m, sentByPU(m, from.email, puEmail)) ? { automated: true } : {}),
+        isFromPU: from.email === puEmail.toLowerCase() || (m.labelIds ?? []).includes('SENT'),
+        ...(automatedFromYou(m, from.email === puEmail.toLowerCase() || (m.labelIds ?? []).includes('SENT')) ? { automated: true } : {}),
       };
     });
     const last = msgs[msgs.length - 1];
