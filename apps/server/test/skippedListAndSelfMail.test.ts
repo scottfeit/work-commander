@@ -1,6 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/index.js';
 import { Repo } from '../src/core/repo.js';
+import { sentByPU } from '../src/integrations/google.js';
+
+const m = (labelIds: string[], headers: Record<string, string>) => ({ labelIds, payload: { headers: Object.entries(headers).map(([name, value]) => ({ name, value })) } }) as any;
+const ME = 'scott@x.com';
+
+describe('who wrote a Gmail message', () => {
+  it('a notice sent through your mailbox as a shared address, to you only, came to you', () => {
+    expect(sentByPU(m(['SENT', 'INBOX'], { From: 'Helpdesk <helpdesk@x.com>', To: 'scott@x.com' }), 'helpdesk@x.com', ME)).toBe(false);
+  });
+  it('but what you send is yours: from your address, or to anyone else, or sent without reaching your inbox', () => {
+    expect(sentByPU(m(['SENT', 'INBOX'], { From: 'Scott <scott@x.com>', To: 'scott@x.com' }), 'scott@x.com', ME)).toBe(true); // a note to yourself
+    expect(sentByPU(m(['SENT'], { From: 'Helpdesk <helpdesk@x.com>', To: 'dana@x.com' }), 'helpdesk@x.com', ME)).toBe(true);
+    expect(sentByPU(m(['SENT', 'INBOX'], { From: 'Helpdesk <helpdesk@x.com>', To: 'all@x.com' }), 'helpdesk@x.com', ME)).toBe(true); // to a group you are in
+    expect(sentByPU(m(['SENT', 'INBOX'], { From: 'Helpdesk <helpdesk@x.com>', To: 'scott@x.com', Cc: 'dana@x.com' }), 'helpdesk@x.com', ME)).toBe(true);
+  });
+  it('mail without the Sent label from someone else is theirs', () => {
+    expect(sentByPU(m(['INBOX'], { From: 'Dana <dana@x.com>', To: 'scott@x.com' }), 'dana@x.com', ME)).toBe(false);
+  });
+});
 
 describe('the "?" list', () => {
   const hold = async (repo: Repo, id: string, minutesAgo: number, dismissed: boolean) => {
