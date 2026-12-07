@@ -26,6 +26,8 @@ describe('the Slack API poll', () => {
       workspace?: Record<string, string>;
       /** Messages per channel id for the watched-channel history reads. */
       channelMsgs?: Record<string, any[]>;
+      /** Channels whose history Slack refuses (id -> the error). */
+      historyFails?: Record<string, any>;
     } = {},
   ) => {
     const slack: any = {
@@ -44,7 +46,7 @@ describe('the Slack API poll', () => {
         users: { conversations: async (a: any) => (calls.push({ fn: 'member', args: a }), { channels: Object.entries(opts.member ?? {}).map(([name, id]) => ({ id, name })) }) },
         conversations: {
           list: async (a: any) => (calls.push({ fn: 'list', args: a }), { channels: opts.workspace ? Object.entries(opts.workspace).map(([name, id]) => ({ id, name })) : (opts.listed ?? []).map((id) => ({ id })) }),
-          history: async (a: any) => (calls.push({ fn: 'history', args: a }), { messages: opts.channelMsgs?.[a.channel] ?? [{ ts: String(NOW() - 5), user: 'U2' }] }),
+          history: async (a: any) => (calls.push({ fn: 'history', args: a }), opts.historyFails?.[a.channel] ? Promise.reject(opts.historyFails[a.channel]) : { messages: opts.channelMsgs?.[a.channel] ?? [{ ts: String(NOW() - 5), user: 'U2' }] }),
           replies: async (a: any) => (calls.push({ fn: 'replies', args: a }), opts.replies ? opts.replies(a) : { messages: [{ ts: String(NOW() + 5), user: 'U2' }] }),
         },
       },
@@ -166,6 +168,30 @@ describe('the Slack API poll', () => {
     });
   });
 
+  describe('a conversation Slack will not read', () => {
+    const notFound = () => Object.assign(new Error('An API error occurred: channel_not_found'), { data: { error: 'channel_not_found' } });
+    it('a watched channel that cannot be read is skipped, named, and the others are still read', async () => {
+      await make({ watched: 'gone, here', member: { gone: 'C0GONE0001', here: 'C0HERE0001' }, historyFails: { C0GONE0001: notFound() } }).pollOnce();
+      expect(sunk).toContain('C0HERE0001:' + sunk.find((k) => k.startsWith('C0HERE0001:'))!.split(':')[1]); // the other channel was read
+      expect(statuses[0]).toMatch(/^true:Slack synced \(skipped 1 conversation\(s\) Slack could not read: #gone\)/);
+      expect(await repo.getSync('slack.lastTs')).toBeTruthy(); // the bookmark moves on
+    });
+    it('a DM or group DM that cannot be read is skipped, and the next one is read', async () => {
+      await make({ dmHits: ['D0GONE00001', 'D0FINE00001'], historyFails: { D0GONE00001: notFound() } }).pollOnce();
+      expect(sunk).toContain('D0FINE00001:dm');
+      expect(statuses[0]).toMatch(/^true:Slack synced \(skipped 1 conversation\(s\) Slack could not read: D0GONE00001\)/);
+    });
+    it('a followed thread whose channel has gone is skipped like a deleted thread', async () => {
+      await make({ tracked: ['C0VANISHED:111.1', 'C1:222.2'], replies: (a: any) => { if (a.channel === 'C0VANISHED') throw notFound(); return { messages: [{ ts: String(NOW() + 5), user: 'U2' }] }; } }).pollOnce();
+      expect(sunk).toEqual(['C1:222.2']);
+      expect(statuses[0]).toMatch(/skipped 1 conversation\(s\) Slack could not read: C0VANISHED:111\.1/);
+    });
+    it('a rate limit or a network error still stops the poll (it is not a conversation problem)', async () => {
+      await make({ watched: 'here', member: { here: 'C0HERE0001' }, historyFails: { C0HERE0001: new Error('ratelimited') } }).pollOnce();
+      expect(statuses[0]).toMatch(/^false:Slack: ratelimited/);
+    });
+  });
+
   describe('failures', () => {
     it('one thread Slack cannot find does not stop the others or the bookmark', async () => {
       await make({
@@ -178,7 +204,7 @@ describe('the Slack API poll', () => {
       expect(calls.filter((c) => c.fn === 'replies').map((c) => c.args.ts)).toEqual(['111.1', '222.2', '333.3']);
       expect(sunk.sort()).toEqual(['C1:111.1', 'C1:333.3']);
       expect(await repo.getSync('slack.lastTs')).toBeTruthy();
-      expect(statuses[0]).toMatch(/^true:Slack synced \(skipped 1 thread\(s\) Slack could not read: C1:222\.2\)/);
+      expect(statuses[0]).toMatch(/^true:Slack synced \(skipped 1 conversation\(s\) Slack could not read: C1:222\.2\)/);
     });
     it('a DM item ("<channel>:dm") is not a thread and is not asked for as one', async () => {
       await make({ tracked: ['C0GROUP001:dm', 'D0ONE000001:dm@abc', 'C1:111.1'] }).pollOnce();

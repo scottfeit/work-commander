@@ -429,7 +429,9 @@ export function slackMessageInvolvesPU(ev: { channel_type?: string; text?: strin
 const POLL_OVERLAP_S = 10 * 60;
 /** How often the threads waiting for triage (in no work stream) are looked at for replies. */
 const WAITING_EVERY_MS = 5 * 60_000;
-const threadGone = (e: any) => e?.data?.error === 'thread_not_found' || /thread_not_found/.test(String(e?.message ?? ''));
+/** Slack says this thread or conversation cannot be read (deleted, merged, closed, or no longer yours): skipped, never a reason to stop the poll. */
+const GONE = /^(thread_not_found|channel_not_found|not_in_channel)$/;
+const conversationGone = (e: any) => GONE.test(String(e?.data?.error ?? '')) || /(thread_not_found|channel_not_found|not_in_channel)/.test(String(e?.message ?? ''));
 
 export class SlackIngestor implements Ingestor {
   private socket?: any;
@@ -592,7 +594,7 @@ export class SlackIngestor implements Ingestor {
         try {
           await this.sink(await this.slack.getThread(channel, threadTs, ts));
         } catch (e: any) {
-          if (!threadGone(e)) throw e;
+          if (!conversationGone(e)) throw e;
           unreadable.push(k);
         }
       };
@@ -622,16 +624,21 @@ export class SlackIngestor implements Ingestor {
         }
       }
       for (const id of dms) {
-        // Look back a week: a thread started earlier may have a new reply, which history shows only on its parent (reply_count, latest_reply).
-        const all = await this.history(id, String(since - 7 * 86_400));
-        const activity = (m: any) => Math.max(Number(m.ts), Number(m.latest_reply ?? 0));
-        const msgs = all.filter((m) => activity(m) > since);
-        // Everything found here is a DM or group DM (search said so), whatever its id starts with: group DMs often start with C.
-        // Each is one conversation item; new messages from either side (the PU's own too) update it.
-        if (msgs.length && !seen.has(id)) {
-          seen.add(id);
-          const newest = msgs.reduce((a, b) => (activity(b) > activity(a) ? b : a));
-          await this.sink(await this.slack.getDmConversation(id, String(activity(newest)), since));
+        try {
+          // Look back a week: a thread started earlier may have a new reply, which history shows only on its parent (reply_count, latest_reply).
+          const all = await this.history(id, String(since - 7 * 86_400));
+          const activity = (m: any) => Math.max(Number(m.ts), Number(m.latest_reply ?? 0));
+          const msgs = all.filter((m) => activity(m) > since);
+          // Everything found here is a DM or group DM (search said so), whatever its id starts with: group DMs often start with C.
+          // Each is one conversation item; new messages from either side (the PU's own too) update it.
+          if (msgs.length && !seen.has(id)) {
+            seen.add(id);
+            const newest = msgs.reduce((a, b) => (activity(b) > activity(a) ? b : a));
+            await this.sink(await this.slack.getDmConversation(id, String(activity(newest)), since));
+          }
+        } catch (e: any) {
+          if (!conversationGone(e)) throw e;
+          unreadable.push(id); // a DM or group DM Slack will not read now (closed, merged into another): the others are still read
         }
       }
       // Watched channels: new messages there, even when they don't mention the PU.
@@ -647,9 +654,14 @@ export class SlackIngestor implements Ingestor {
             notFound.push(label(w));
             continue;
           }
-          const msgs = await this.history(id, String(since));
-          if (msgs.length) readFrom.push(`${label(w)} ${msgs.length}`);
-          for (const m of msgs) if (m.user !== me) await emit(id, m.thread_ts ?? m.ts, m.ts);
+          try {
+            const msgs = await this.history(id, String(since));
+            if (msgs.length) readFrom.push(`${label(w)} ${msgs.length}`);
+            for (const m of msgs) if (m.user !== me) await emit(id, m.thread_ts ?? m.ts, m.ts);
+          } catch (e: any) {
+            if (!conversationGone(e)) throw e;
+            unreadable.push(label(w)); // a channel you can no longer read (left, archived, deleted): the others are still read
+          }
         }
       }
       if (readFrom.length) console.log(`[slack] watched channels with messages since the last check: ${readFrom.join(', ')}`);
@@ -666,7 +678,7 @@ export class SlackIngestor implements Ingestor {
           const fresh = (await this.replies(channel, threadTs, String(since))).filter((m) => Number(m.ts) > since);
           if (fresh.length) await emit(channel, threadTs, fresh[fresh.length - 1].ts);
         } catch (e: any) {
-          if (!threadGone(e)) throw e; // a rate limit or a network error: stop here and look again next time, bookmark unmoved
+          if (!conversationGone(e)) throw e; // a rate limit or a network error: stop here and look again next time, bookmark unmoved
           unreadable.push(k);
         }
       }
@@ -681,15 +693,26 @@ export class SlackIngestor implements Ingestor {
             const fresh = (await this.replies(channel, threadTs, String(held))).filter((m) => Number(m.ts) > held);
             if (fresh.length) await emit(channel, threadTs, fresh[fresh.length - 1].ts);
           } catch (e: any) {
-            if (!threadGone(e)) throw e;
+            if (!conversationGone(e)) throw e;
           }
         }
       }
       await this.repo.setSync('slack.lastTs', String(startedAt));
-      if (unreadable.length) console.warn(`[slack] skipped ${unreadable.length} thread(s) Slack could not read (thread_not_found): ${[...new Set(unreadable)].join(', ')}`);
       const uniq = [...new Set(unreadable)];
+      // Name what was skipped: a channel's own name, or the title of what you hold of that conversation (else its id).
+      const named: string[] = [];
+      for (const k of uniq) {
+        if (k.startsWith('#')) {
+          named.push(k);
+          continue;
+        }
+        const family = await this.repo.slackFamily(k.split(':')[0]).catch(() => []);
+        const title = family[0]?.title?.split(':')[0];
+        named.push(title ? `${title} (${k})` : k);
+      }
+      if (uniq.length) console.warn(`[slack] skipped ${uniq.length} conversation(s) Slack could not read: ${named.join(', ')}`);
       const notes = [
-        ...(uniq.length ? [`skipped ${uniq.length} thread(s) Slack could not read: ${uniq.slice(0, 3).join(', ')}${uniq.length > 3 ? ', …' : ''}`] : []),
+        ...(uniq.length ? [`skipped ${uniq.length} conversation(s) Slack could not read: ${named.slice(0, 3).join(', ')}${named.length > 3 ? ', …' : ''}`] : []),
         ...(notFound.length ? [`could not find watched channel(s): ${notFound.join(', ')}`] : []),
       ];
       this.status(true, notes.length ? `Slack synced (${notes.join('; ')})` : 'Slack synced');
