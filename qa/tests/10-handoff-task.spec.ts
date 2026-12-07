@@ -30,3 +30,20 @@ test('the hand-off panel has a task box whose text goes at the top of BRIEF.md',
     fs.rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test('each work stream proposes its own project folder, not the one from the stream you were just on', async ({ page }) => {
+  const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+  // two new streams: neither has been handed off before, so each proposes the folder named after it
+  const a = { title: 'Printer fleet refresh for the Austin office' };
+  const b = { title: 'Badge reader replacement in the Boston lobby' };
+  for (const t of [a, b]) await api.post('/api/streams', { title: t.title, summary: 'A work stream for the folder test' });
+  const open = async (title: string) => {
+    await stream(page, new RegExp(title.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).click();
+    await page.getByRole('button', { name: 'Hand off to Claude Code' }).click();
+    return page.getByLabel('Project folder');
+  };
+  await page.goto(WEB);
+  await expect(await open(a.title)).toHaveValue(new RegExp(`${slug(a.title)}$`));
+  await expect(await open(b.title)).toHaveValue(new RegExp(`${slug(b.title)}$`)); // this stream's own, not stream A's
+  await expect(await open(a.title)).toHaveValue(new RegExp(`${slug(a.title)}$`)); // and back again
+});

@@ -726,16 +726,22 @@ function Handoff({ cc, streamId, updatedAt, open, onClose, onAvailable }: { cc?:
     setDone(null);
     setErr(null);
     setTask('');
+    setFolder(''); // each work stream starts from its own proposed folder, never the one from the stream you were just on
   }, [streamId]);
   useEffect(() => {
+    let current = true; // a slow answer for a stream you have already left must not fill in the one you are on now
     get<HandoffInfo>(`/api/streams/${streamId}/handoff`)
       .then((r) => {
+        if (!current) return;
         setInfo(r);
-        setFolder((f) => f || r.folder);
+        setFolder((f) => f || r.folder); // (what you have typed for this stream is kept when the stream refreshes)
         setOpenTerminal(r.canOpenTerminal);
         onAvailable(true);
       })
-      .catch(() => (setInfo(null), onAvailable(false))); // not available (e.g. hosted on GCP)
+      .catch(() => current && (setInfo(null), onAvailable(false))); // not available (e.g. hosted on GCP)
+    return () => {
+      current = false;
+    };
   }, [streamId, updatedAt]);
   if (!info) return null;
   const go = async () => {
