@@ -318,6 +318,8 @@ export interface ChatMessage {
     handoffOffer?: { task: string; done: ('reply' | 'handoff')[]; dismissed?: boolean; noReply?: boolean };
     /** A message said someone added the PU to a chat; WC found a conversation that looks like it and offers to add it to the work stream. */
     chatOffer?: { channel: string; label: string; participants: string[]; reason: string; state: 'open' | 'added' | 'dismissed'; added?: number };
+    /** The PU took this item out of the work stream (marked it not relevant): what was said about it earlier is no longer part of the stream. */
+    removedItem?: { id: string; title: string };
     selectedItemId?: string;
     toolCalls?: { name: string; input: unknown }[];
     runId?: string;
