@@ -12,7 +12,7 @@ import { isReadOnlyTool, toSdkMcpConfig } from '../integrations/mcp.js';
 import type { AgentBackend, ExternalMcp } from './backend.js';
 import { DRAFT_KINDS, OFFER_ONLY_REFUSAL, buildTools, type ToolDeps } from './tools.js';
 import type { UsageEntry, UsageLog } from '../core/usage.js';
-import { STREAM_AGENT_RULES, itemsBlock, playbookBlock, puBlock, streamsBlock } from './prompts.js';
+import { STREAM_AGENT_RULES, itemsBlock, playbookBlock, puBlock, removedItemsBlock, streamsBlock } from './prompts.js';
 
 export interface TurnRequest {
   streamId: string | null;
@@ -160,6 +160,7 @@ export class StreamAgentRunner {
       parts.push(
         `You are working on stream [${streamId}] "${st?.title}" (status ${st?.status}).\nSummary: ${st?.summary}\nTicket target: ${st?.ticketTarget ? JSON.stringify(st.ticketTarget) : s.atlassian.defaultTicketTarget ? `default ${JSON.stringify(s.atlassian.defaultTicketTarget)}` : 'not set'}`,
         itemsBlock(items, selectedItemId),
+        removedItemsBlock(await this.repo.removedItems(streamId)),
       );
       const pend = await this.repo.listProposals({ streamId, status: ['pending'] });
       if (pend.length) parts.push('Drafts currently awaiting the PU:\n' + pend.map((p) => `- ${p.id}: ${p.title}`).join('\n'));

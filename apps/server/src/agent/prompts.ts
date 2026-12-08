@@ -107,3 +107,13 @@ Rules:
 - The PU's own messages count too: when the PU changes the subject, that message starts the new topic and what answers it follows.
 - Judge each message by what it is about, not by who wrote it or when.
 - When unsure, answer "stay".`;
+
+/** Items the PU took out of this work stream: anything said about them earlier in the conversation is no longer part of the stream. */
+export function removedItemsBlock(removed: { id: string; title: string }[]) {
+  if (!removed.length) return '';
+  return (
+    'The PU took these items OUT of this work stream (they were marked not relevant to it):\n' +
+    removed.map((r) => `- ${r.title.slice(0, 120)}`).join('\n') +
+    '\nThey are not part of this stream any more. Ignore everything earlier in this conversation, in the overview or in the notes about them: do not mention them, count them as open work, or draft about them, unless the PU asks about one by name.'
+  );
+}

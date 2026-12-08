@@ -594,6 +594,8 @@ export async function registerRoutes(f: FastifyInstance, app: App) {
       await repo.markItemNotRelevant(item.id, sid);
       await app.laya.correction(item.id, { kind: 'notInStream', streamId: sid });
     });
+    // The overview is rewritten without it (it would otherwise keep describing the item that was just taken out).
+    if ((await repo.listItems(sid)).length) void refreshOverview(overviewDeps, sid).catch(() => undefined);
     return { ok: true };
   });
   // Dragged onto "+": a new work stream holding just this item, named and summarised by the triage model.

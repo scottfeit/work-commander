@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Settings, StreamItem } from '@wc/shared';
 import type { Repo } from './repo.js';
 import type { StructuredInput } from '../agent/backend.js';
-import { puBlock } from '../agent/prompts.js';
+import { puBlock, removedItemsBlock } from '../agent/prompts.js';
 
 const OverviewOut = z.object({
   title: z.string().nullable(),
@@ -48,12 +48,19 @@ export async function refreshOverview(d: Deps, streamId: string, opts: { title?:
   const items = await d.repo.listItems(streamId);
   if (!items.length) throw new Error('This work stream has no items to summarise');
   const s = await d.settings();
-  const chat = (await d.repo.listChat(streamId, 30)).filter((m) => m.role === 'assistant' || m.role === 'user' || m.role === 'system').slice(-12);
+  const removed = await d.repo.removedItems(streamId);
+  // What was said about an item that has been taken out of the stream is left out (notes that name it), and the model is told to leave it out.
+  const names = removed.map((r) => r.title.toLowerCase().slice(0, 40)).filter(Boolean);
+  const chat = (await d.repo.listChat(streamId, 30))
+    .filter((m) => m.role === 'assistant' || m.role === 'user' || m.role === 'system')
+    .filter((m) => !m.meta.removedItem && !names.some((n) => m.content.toLowerCase().includes(n)))
+    .slice(-12);
   const drafts = await d.repo.listProposals({ streamId, status: ['pending'] });
   const prompt = [
     puBlock(s.pu, { reports: [] }),
     `Work stream: "${st.title}"`,
     `Current overview: ${st.summary || '(none yet)'}`,
+    removed.length ? `${removedItemsBlock(removed)}\nRewrite the overview WITHOUT them, even if the current overview mentions them.` : '',
     `Items (each with its latest messages):\n${items.map(itemText).join('\n')}`,
     chat.length ? `Recent activity in the dashboard:\n${chat.map((m) => `${m.role}: ${m.content.replace(/\s+/g, ' ').slice(0, 300)}`).join('\n')}` : '',
     drafts.length ? `Drafts awaiting the PU: ${drafts.map((p) => p.title).join('; ')}` : '',

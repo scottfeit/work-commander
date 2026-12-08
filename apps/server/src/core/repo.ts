@@ -1101,9 +1101,21 @@ export class Repo {
     const data: ItemData = { ...it.data, notRelevantTo: [...new Set([...(it.data.notRelevantTo ?? []), streamId])] };
     await this.db.updateTable('items').set({ stream_id: null, data: j(data), updated_at: now() }).where('id', '=', itemId).execute();
     await this.audit('pu', 'item.not_relevant', { itemId, streamId });
-    await this.addChat({ streamId, role: 'system', content: `"${it.title}" marked not relevant to this work stream and removed from it.` });
+    await this.addChat({ streamId, role: 'system', content: `"${it.title}" marked not relevant to this work stream and removed from it.`, meta: { removedItem: { id: it.id, title: it.title } } });
     bus.publish({ type: 'item.updated', item: { ...it, data, streamId: null } });
     await this.emitStream(streamId);
+  }
+
+  /** Items the PU took out of this work stream (and that have not come back): what was said about them earlier is not part of the stream. */
+  async removedItems(streamId: string): Promise<{ id: string; title: string }[]> {
+    const rows = await this.db.selectFrom('chat_messages').select(['meta']).where('stream_id', '=', streamId).where('role', '=', 'system').where('meta', 'like', '%removedItem%').orderBy('created_at', 'desc').limit(30).execute();
+    const out = new Map<string, { id: string; title: string }>();
+    for (const r of rows) {
+      const x = pj<ChatMessage['meta']>(r.meta, {}).removedItem;
+      if (x && !out.has(x.id)) out.set(x.id, x);
+    }
+    const back = new Set((await this.listItems(streamId)).map((i) => i.id));
+    return [...out.values()].filter((x) => !back.has(x.id));
   }
 
   /**
