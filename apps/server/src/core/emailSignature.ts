@@ -41,7 +41,7 @@ export function withoutSignature(body: string, sigText?: string) {
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const linkify = (s: string) => s.replace(/\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (u) => `<a href="${u}">${u}</a>`);
-const textHtml = (s: string) => linkify(esc(s)).replace(/\r?\n/g, '<br>\n');
+export const textHtml = (s: string) => linkify(esc(s)).replace(/\r?\n/g, '<br>\n');
 
 /**
  * The HTML version of an email whose draft carried the signature: what the PU wrote, then the signature as Gmail has it. If the PU

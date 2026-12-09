@@ -4,6 +4,8 @@ import { currentSignature, signDraft } from '../core/emailSignature.js';
 import { attachDriveFile } from '../core/docs.js';
 import { addWorkItemFromUrl, urlInPuMessages } from '../core/addByUrl.js';
 import { gatherSlackContext } from '../core/slackContext.js';
+import { buildForward } from '../core/forwardEmail.js';
+import { fetchAttachment } from '../core/itemAttachments.js';
 import { z } from 'zod';
 import type { EditableField, ProposalKind, Settings, SystemId } from '@wc/shared';
 import { Repo } from '../core/repo.js';
@@ -107,9 +109,10 @@ export async function buildTools(ctx: ToolContext, d: ToolDeps): Promise<ToolDef
     payload: Record<string, unknown>,
     editable: EditableField[],
     dependsOn: string[] = [],
+    sign = true,
   ) => {
-    // Email drafts end with the PU's Gmail signature, as Gmail's own compose window would.
-    if (kind === 'email_reply' || kind === 'email_send') payload = signDraft(payload, await currentSignature(d.hub));
+    // Email drafts end with the PU's Gmail signature, as Gmail's own compose window would. (A forward has none: its text ends with the forwarded message.)
+    if (sign && (kind === 'email_reply' || kind === 'email_send')) payload = signDraft(payload, await currentSignature(d.hub));
     const p = await d.repo.createProposal({ streamId: ctx.streamId, runId: ctx.runId, kind, system, title, rationale, payload, editable, dependsOn });
     if (policy(system).write === 'auto' && kind !== 'credential_request') {
       const done = await d.executor.approve(p.id, undefined, { auto: true });
@@ -489,6 +492,70 @@ export async function buildTools(ctx: ToolContext, d: ToolDeps): Promise<ToolDef
           ],
           a.after,
         ),
+    });
+    add({
+      name: 'propose_email_forward',
+      description:
+        "Forward an email in this stream to someone: a real forward. The note you give goes on top, the original message (sender, date, recipients, subject, full text and formatting) is included below it, and its attachments are re-attached. ALWAYS use this when the PU asks to forward an email; never retype or summarise it into propose_email_send with a 'Fwd:' subject. item_id is the email item (see the stream's items); message_id picks one message of a thread (default: the latest).",
+      shape: {
+        item_id: z.string(),
+        message_id: z.string().optional(),
+        to: list,
+        cc: list,
+        note: z.string().optional().describe("A short note from the PU to put above the forwarded message (may be empty)."),
+        attach_original: z.boolean().optional().describe('Re-attach the original attachments (default true).'),
+        rationale: z.string(),
+        after,
+      },
+      access: 'write',
+      system: 'google',
+      kind: 'email_send',
+      handler: async (a) => {
+        const item = await d.repo.getItem(a.item_id);
+        if (!item || item.source !== 'gmail' || item.streamId !== ctx.streamId) return 'Error: that is not an email item in this work stream. Use list_stream_items / read_stream_item to find the right item_id.';
+        const msgs = item.data.messages ?? [];
+        const m = (a.message_id ? msgs.find((x) => x.id === a.message_id) : undefined) ?? [...msgs].reverse().find((x) => !x.isFromPU) ?? msgs[msgs.length - 1];
+        if (!m) return 'Error: that email has no message to forward.';
+        const original = (await d.repo.getMessageHtml(item.id))[m.id];
+        const { subject, body, forward } = buildForward(item, m, original, a.note ?? '');
+        // The original's attachments come along (as the PU's own attachments on this draft, which they can remove before sending).
+        let attachments: AttachmentRef[] = [];
+        let skipped = 0;
+        if (a.attach_original !== false && d.attachments && m.attachments?.length) {
+          let total = 0;
+          for (const att of m.attachments) {
+            if ((att.size ?? 0) + total > 20 * 1_048_576) {
+              skipped++;
+              continue;
+            }
+            try {
+              const data = await fetchAttachment(d.hub, item, { a: att, messageId: m.id });
+              total += data.length;
+              attachments.push(await d.attachments.save({ streamId: ctx.streamId, filename: att.name, mimeType: att.mimeType, data, source: 'upload' }));
+            } catch {
+              skipped++;
+            }
+          }
+        }
+        const note = skipped ? ` (${skipped} attachment${skipped === 1 ? '' : 's'} of the original could not be attached: too large or unavailable; mention it to the PU)` : '';
+        return (
+          (await propose(
+            'email_send',
+            'google',
+            `Forward: ${subject.replace(/^Fwd:\s*/i, '')}`,
+            a.rationale,
+            { to: a.to, cc: a.cc, subject, body, forward, ...(attachments.length ? { attachments } : {}) },
+            [
+              { key: 'to', label: 'To', type: 'list' },
+              { key: 'cc', label: 'Cc', type: 'list' },
+              { key: 'subject', label: 'Subject', type: 'text' },
+              { key: 'body', label: 'Message (your note, then the forwarded email)', type: 'textarea' },
+            ],
+            a.after,
+            false,
+          )) + note
+        );
+      },
     });
     add({
       name: 'propose_email_send',

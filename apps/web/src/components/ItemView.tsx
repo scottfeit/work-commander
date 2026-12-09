@@ -398,6 +398,7 @@ export function ItemView({
   peek,
   onDismiss,
   onQuickReply,
+  onForward,
   manualRead,
   onSetRead,
   newestFirst = {},
@@ -409,6 +410,7 @@ export function ItemView({
   peek?: boolean;
   onDismiss?: () => void;
   onQuickReply?: (item: StreamItem) => void;
+  onForward?: (item: StreamItem) => void;
   /** Settings → Display "mark work items Read myself": the button reads Read while it's unread. Otherwise it always reads Unread. */
   manualRead?: boolean;
   onSetRead?: (read: boolean) => void;
@@ -508,6 +510,11 @@ export function ItemView({
             onClick={() => onQuickReply(item)}
           >
             Quick reply
+          </button>
+        )}
+        {!peek && onForward && item.source === 'gmail' && (
+          <button className="btn small" title="Open a draft that forwards this email, with the original message and its files; you add who it goes to" onClick={() => onForward(item)}>
+            Forward
           </button>
         )}
         {!peek && onSetRead && (

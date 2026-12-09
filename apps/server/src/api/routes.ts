@@ -11,6 +11,7 @@ import { nameNewStream } from '../agent/triage.js';
 import { standardEmoji } from '../core/emoji.js';
 import { INLINE_IMAGE, fetchAttachment, findAttachment } from '../core/itemAttachments.js';
 import { refreshItem } from '../core/refreshItem.js';
+import { startQuickForward } from '../core/quickForward.js';
 import { learnStyle } from '../core/writingStyle.js';
 import { parseTime } from '../core/parseTime.js';
 import type { FastifyInstance } from 'fastify';
@@ -331,6 +332,12 @@ export async function registerRoutes(f: FastifyInstance, app: App) {
     const item = await repo.getItem((req.params as any).id);
     if (!item) throw new Error('Item not found');
     return startQuickReply(repo, item, await settings.get(), item.source === 'gmail' ? await currentSignature(hub) : null);
+  });
+  // Forward an email: a draft with the original message below an empty note, its files attached; you add who it goes to.
+  f.post('/api/items/:id/forward', async (req) => {
+    const item = await repo.getItem((req.params as any).id);
+    if (!item) throw new Error('Item not found');
+    return startQuickForward({ repo, hub, attachments: app.attachments }, item, (req.body as any)?.messageId);
   });
   f.post('/api/items/:id/mute', async (req) => {
     const b = z.object({ muted: z.boolean() }).parse(req.body);

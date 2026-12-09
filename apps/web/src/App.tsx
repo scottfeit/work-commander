@@ -250,6 +250,20 @@ export function App() {
     setTab(r.item.id);
   }, []);
 
+  // Forward: a draft carrying the original email (and its files); you add the recipients.
+  const forward = useCallback(
+    async (item: StreamItem) => {
+      try {
+        const r = await post<{ proposal: Proposal }>(`/api/items/${item.id}/forward`);
+        setDrafts((xs) => (xs.some((x) => x.id === r.proposal.id) ? xs : [...xs, r.proposal].sort((a, b) => a.createdAt.localeCompare(b.createdAt))));
+        setFocusDraft(r.proposal.id);
+        setDraftsAutoOpen(true);
+      } catch (e: any) {
+        toast({ title: 'Forward', body: e.message, tone: 'error' });
+      }
+    },
+    [toast],
+  );
   // Quick Reply: open (or jump to) a blank, pre-addressed draft for this item without asking Claude.
   const quickReply = useCallback(
     async (item: StreamItem) => {
@@ -658,7 +672,7 @@ export function App() {
           <TabBar manualRead={manualItemRead} heldUnread={heldUnread} stream={stream} items={tabItems} tab={selectedItem?.id ?? ''} onTab={setTab} peek={peek} onClosePeek={closePeek} onReorder={reorderTabs} onAddUrl={stream ? addByUrl : undefined} />
           <section className="top-pane">
               {selectedItem ? (
-                <ItemView item={selectedItem} peek={selectedIsPeek} onDismiss={() => void dismissPeek()} onRemoved={() => setTab(OVERVIEW_TAB)} onQuickReply={(it) => void quickReply(it)} manualRead={manualItemRead} onSetRead={(read) => setItemRead(selectedItem.id, read)} newestFirst={newestFirst} />
+                <ItemView item={selectedItem} peek={selectedIsPeek} onDismiss={() => void dismissPeek()} onRemoved={() => setTab(OVERVIEW_TAB)} onQuickReply={(it) => void quickReply(it)} onForward={(it) => void forward(it)} manualRead={manualItemRead} onSetRead={(read) => setItemRead(selectedItem.id, read)} newestFirst={newestFirst} />
               ) : selected === GENERAL_STREAM ? (
                 <div className="empty-state">
                   <h2>All open work</h2>

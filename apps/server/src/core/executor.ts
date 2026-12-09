@@ -1,3 +1,4 @@
+import { forwardHtml } from './forwardEmail.js';
 import { emailHtml, withoutSignature } from './emailSignature.js';
 import { notFound, conflict } from './errors.js';
 import { isQuickRun } from './quickReply.js';
@@ -223,9 +224,10 @@ export class Executor {
         return { ...r, ...attached };
       }
       case 'email_send': {
+        if (!asList(x.to).length) throw new Error('Add who it goes to (the To field) first');
         const email = await this.hub.api('email');
         checkEmailSize(files);
-        const r = await email.send({ to: asList(x.to), cc: asList(x.cc), subject: x.subject, body: x.body, html: emailHtml(x.body, x) ?? undefined, files });
+        const r = await email.send({ to: asList(x.to), cc: asList(x.cc), subject: x.subject, body: x.body, html: forwardHtml(x.body, x.forward) ?? emailHtml(x.body, x) ?? undefined, files });
         await this.attachInbound(p.streamId, () => email.getThread(r.threadId));
         return { ...r, ...attached };
       }
