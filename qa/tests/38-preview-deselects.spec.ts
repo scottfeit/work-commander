@@ -28,10 +28,25 @@ test('viewing a ? item deselects the stream you were on; closing or declining go
   await expect(contractor).toHaveClass(/active/);
   await expect(page.locator('.tabbar [role=tab]', { hasText: /Contractor access/ })).toBeVisible();
 
-  // decline from the preview: back on the stream too
+  // decline from the preview: on to the next item in the Open list, whatever kind it is
   await q.locator('.skipped-open').click();
   await expect(contractor).not.toHaveClass(/active/);
+  // The Open list in order: each entry's text, and which one is the item being viewed
+  const list = await page.evaluate(() => {
+    const labels = [...document.querySelectorAll('.sidebar .section-label')];
+    const open = labels.find((e) => /^Open/.test(e.textContent ?? ''))!;
+    const next = labels[labels.indexOf(open) + 1];
+    return [...document.querySelectorAll('.sidebar .stream:not(.general)')]
+      .filter((el) => open.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && (!next || next.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING))
+      .map((el) => ({ text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(), viewing: el.classList.contains('active') }));
+  });
+  const at = list.findIndex((e) => e.viewing);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const expected = (list[at + 1] ?? list[at - 1]).text;
   await page.locator('.top-pane .item-head').getByRole('button', { name: 'Decline' }).click();
+  await expect(page.locator('.sidebar .stream.active')).toHaveText(new RegExp(expected.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  // (then back to the contractor stream, for what follows)
+  await contractor.locator('.stream-open').click();
   await expect(contractor).toHaveClass(/active/);
 
   // accept: the new stream opens

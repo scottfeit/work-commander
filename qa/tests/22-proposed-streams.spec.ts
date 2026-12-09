@@ -125,3 +125,22 @@ test('Accepting, then clicking another work stream while it works, leaves you on
   await expect(page.locator('.stream.active')).toContainText(otherTitle);
   await expect(page.locator('.title-input')).not.toHaveValue('Team lunch booking');
 });
+
+test('Declining the "?" item you are viewing moves on to the next item in the list, even when it is another "?" item', async ({ page }) => {
+  const { default: SQLite } = await import('better-sqlite3');
+  const db = new SQLite(path.join(demoDataDir(), 'work-commander.sqlite'));
+  for (const [id, title, minutesAgo] of [['propE', 'Zeta kickoff booking', 0], ['propF', 'Zeta vendor intro', 1], ['propG', 'Zeta travel request', 2]] as const) {
+    const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    db.prepare('insert into items (id, stream_id, source, kind, external_id, title, url, data, updated_at) values (?,?,?,?,?,?,?,?,?)').run(id, null, 'gmail', 'email_thread', `ext-${id}`, `Re: ${title}`, null, JSON.stringify({ messages: [{ id: `m-${id}`, author: { name: 'Dana' }, text: 'Can you take a look?', at }], proposedStream: proposal(title) }), at);
+  }
+  db.close();
+  await page.goto(WEB);
+  await page.getByRole('button', { name: /Show open/i }).count(); // (the Open list is shown by default)
+  const middle = tile(page, /Zeta vendor intro/);
+  await middle.locator('.skipped-open').click();
+  await expect(middle).toHaveClass(/active/);
+  await middle.getByRole('button', { name: 'Decline' }).first().click();
+  // on to the next one in the list (the one below it), which is another "?" item, not back to a work stream
+  await expect(tile(page, /Zeta travel request/)).toHaveClass(/active/);
+  await expect(tile(page, /Zeta vendor intro/)).toHaveCount(0);
+});

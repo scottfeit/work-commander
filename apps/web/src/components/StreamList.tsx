@@ -18,6 +18,8 @@ interface Props {
   onSelect: (id: string) => void;
   /** Where you are looking now (a work stream, or a ? item): changes when you click somewhere else. Read when something you started finishes. */
   navKey: () => string;
+  /** The Open list as it is shown now, in order (work streams and ? items alike): so the app can move on to the next one after you decline an item. */
+  onOrder?: (entries: { key: string; stream: boolean }[]) => void;
   showClosed: boolean;
   onToggleClosed: () => void;
   onSettings: () => void;
@@ -67,7 +69,7 @@ export function waitedFor(since: string) {
   return days < 1 ? 'today' : `${days} day${days === 1 ? '' : 's'}`;
 }
 
-export function StreamList({ streams, selected, onSelect, navKey, showClosed, onToggleClosed, onSettings, demo, onOpenSkipped, onSkippedDismissed, skippedVersion, peekId, onMarkUnread, manualRead, onSetRead, onCloseStream, onReopenStream, onTogglePending, onShowPendingChange, showReason, onSnooze, confirmClose, undoNext, onUndo, pollingPaused, onTogglePolling, onSearchAll }: Props) {
+export function StreamList({ streams, selected, onSelect, navKey, onOrder, showClosed, onToggleClosed, onSettings, demo, onOpenSkipped, onSkippedDismissed, skippedVersion, peekId, onMarkUnread, manualRead, onSetRead, onCloseStream, onReopenStream, onTogglePending, onShowPendingChange, showReason, onSnooze, confirmClose, undoNext, onUndo, pollingPaused, onTogglePolling, onSearchAll }: Props) {
   const [q, setQ] = useState('');
   const [dropOn, setDropOn] = useState<string | null>(null);
   const [moved, setMoved] = useState(0);
@@ -95,6 +97,10 @@ export function StreamList({ streams, selected, onSelect, navKey, showClosed, on
     ...open.map((s) => ({ key: s.id, at: s.lastActivityAt, stream: s })),
     ...skipped.filter((i) => !i.dismissed && matches(i)).map((i) => ({ key: i.id, at: i.updatedAt, item: i })),
   ].sort((a: Entry, b: Entry) => dueRank(a.stream) - dueRank(b.stream) || byTime(a, b)); // overdue, then due today, then the rest
+  const orderKey = openEntries.map((e) => `${e.stream ? 's' : 'i'}:${e.key}`).join(',');
+  useEffect(() => {
+    onOrder?.(openEntries.map((e) => ({ key: e.key, stream: !!e.stream })));
+  }, [orderKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pending (waiting on others): same ordering as everything else, by last update, in their own collapsible section below Open.
   const pendingEntries: Entry[] = pendingStreams.map((s) => ({ key: s.id, at: s.lastActivityAt, stream: s })).sort(byTime);
   const closedEntries: Entry[] = closed.map((s) => ({ key: s.id, at: s.lastActivityAt, stream: s }));

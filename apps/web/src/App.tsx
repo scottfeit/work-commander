@@ -192,12 +192,30 @@ export function App() {
     beforePeekRef.current = null;
     if (back) setSelected(back);
   }, []);
+  // The Open list in the order it is shown (work streams and ? items alike), kept up to date by the list. After you decline an item, you land
+  // on the next one in it, whichever kind it is.
+  const listOrderRef = useRef<{ key: string; stream: boolean }[]>([]);
+  const nextInList = (id: string) => {
+    const order = listOrderRef.current;
+    const i = order.findIndex((e) => e.key === id);
+    return i < 0 ? null : (order[i + 1] ?? order[i - 1] ?? null); // (the one before it when it was the last)
+  };
+  const goTo = useCallback(
+    async (next: { key: string; stream: boolean } | null) => {
+      if (!next) return;
+      if (next.stream) setSelected(next.key);
+      else await openSkipped(next.key);
+    },
+    [openSkipped],
+  );
   const dismissPeek = useCallback(async () => {
     if (!peek) return;
+    const next = nextInList(peek.id); // worked out before the list changes
     await post(`/api/items/${peek.id}/${peek.data.proposedStream ? 'decline' : 'dismiss'}`).catch(() => undefined);
     closePeek();
     setSkippedVersion((v) => v + 1);
-  }, [peek, closePeek]);
+    await goTo(next);
+  }, [peek, closePeek, goTo]);
   useEffect(() => {
     setLive(null);
     // (opening a preview selects nothing, i.e. All open work: keep the preview's tab)
@@ -609,7 +627,15 @@ export function App() {
         onSettings={() => nav('/settings')}
         demo={!!env?.demoMode}
         onOpenSkipped={(id) => void openSkipped(id)}
-        onSkippedDismissed={(ids) => peek && ids.includes(peek.id) && closePeek()}
+        onSkippedDismissed={(ids) => {
+          if (!peek || !ids.includes(peek.id)) return;
+          const next = nextInList(peek.id);
+          closePeek();
+          void goTo(next);
+        }}
+        onOrder={(e) => {
+          listOrderRef.current = e;
+        }}
         skippedVersion={skippedVersion}
         peekId={peek?.id ?? null}
         onMarkUnread={(id) => void markUnread(id)}
